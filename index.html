@@ -1077,6 +1077,35 @@
     };
   };
 
+  /* ============ 音频总线（全局单例，避免二次导出失声） ============ */
+  let AC = null, ACDEST = null;
+  function ensureAudio() {
+    if (!AC) {
+      const C = window.AudioContext || window.webkitAudioContext;
+      if (!C) return null;
+      AC = new C();
+      ACDEST = AC.createMediaStreamDestination();
+    }
+    if (AC.state === 'suspended') AC.resume().catch(() => { });
+    return AC;
+  }
+  function bindElement(el) {
+    const ac = ensureAudio();
+    if (!ac || !el || el.tagName === 'IMG') return null;
+    if (!el.__src) {
+      try {
+        const src = ac.createMediaElementSource(el);
+        const g = ac.createGain();
+        src.connect(g);
+        g.connect(ac.destination);
+        g.connect(ACDEST);
+        el.__src = src;
+        el.__gain = g;
+      } catch (e) { el.__src = null; }
+    }
+    return el.__gain || null;
+  }
+
   async function doExport(mime, isMp4, total) {
     const bar = $('barIn');
     const stat = $('dStat');
@@ -1096,31 +1125,18 @@
     }
 
     const stream = cv.captureStream(state.FPS);
-    let ac = null, dest = null;
 
-    // 混音：把所有媒体元素接到 AudioContext
+    // 混音：把所有媒体元素接到全局音频总线
     try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) {
-        ac = new AC();
-        dest = ac.createMediaStreamDestination();
+      const ac = ensureAudio();
+      if (ac && ACDEST) {
         for (const c of allClips()) {
           if (c.kind === 'text') continue;
           const m = matOf(c.matId); if (!m) continue;
-          const el = mediaEls[m.id];
-          if (!el || el.tagName === 'IMG') continue;
-          if (!el.__node) {
-            try {
-              const src = ac.createMediaElementSource(el);
-              const gain = ac.createGain();
-              src.connect(gain);
-              gain.connect(ac.destination);
-              gain.connect(dest);
-              el.__node = gain;
-            } catch (e) { }
-          }
+          bindElement(mediaEls[m.id]);
         }
-        if (dest.stream.getAudioTracks().length) stream.addTrack(dest.stream.getAudioTracks()[0]);
+        const at = ACDEST.stream.getAudioTracks();
+        if (at.length) stream.addTrack(at[0]);
       }
     } catch (e) { console.warn('音频初始化失败', e); }
 
@@ -1204,12 +1220,7 @@
 
     exporting = false;
     state.play = 0;
-    if (ac) { try { await ac.close(); } catch (e) { } }
-    for (const c of allClips()) {
-      const m = matOf(c.matId); if (!m) continue;
-      const el = mediaEls[m.id];
-      if (el && el.__node) { try { el.__node.disconnect(); } catch (e) { } delete el.__node; }
-    }
+    // 音频总线保留不关闭，下次导出和正常预览都还能出声
 
     if (stat) stat.textContent = '完成，文件已开始下载（' + Math.round(blob.size / 1048576 * 10) / 10 + ' MB）';
     if (bar) bar.style.width = '100%';
